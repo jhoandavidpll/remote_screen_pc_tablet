@@ -1,0 +1,10 @@
+# Archivos temporales y de editores
+*~
+*.swp
+*.swo
+.DS_Store
+
+# Configuraciones locales con secretos
+.env
+.env.local
+sunshine.conf

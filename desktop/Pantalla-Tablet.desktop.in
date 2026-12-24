@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Pantalla Tablet
+Comment=Activa la pantalla virtual extendida (Virtual-Tablet) e inicia Sunshine para Moonlight
+Exec=__EXEC_PATH__
+Icon=video-display
+Terminal=true
+Categories=Utility;

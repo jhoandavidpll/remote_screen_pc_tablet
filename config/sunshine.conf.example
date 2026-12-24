@@ -1,0 +1,22 @@
+# Configuración de ejemplo para Sunshine en Linux (KDE Plasma Wayland)
+# Copia o mezcla estos valores en ~/.config/sunshine/sunshine.conf
+# o configúralos desde la interfaz web de Sunshine: https://localhost:47990
+
+# Captura mediante xdg-desktop-portal (requerido en Wayland)
+capture = portal
+
+# Codificador de video según tu GPU:
+#   vaapi    -> AMD / Intel (VA-API)
+#   nvenc    -> NVIDIA (NVENC)
+#   software -> CPU (alternativa si no hay aceleración por hardware)
+encoder = vaapi
+
+# Nombre del monitor virtual creado por krfb-virtualmonitor (--name "Tablet")
+output_name = Virtual-Tablet
+
+# Calidad de compresión (menor = mayor calidad y ancho de banda; 20 es buen equilibrio)
+qp = 20
+
+# Desactiva el envío de audio si solo usas la tablet como segunda pantalla
+# Cámbialo a "enabled" si quieres enviar también el audio de la PC a la tablet
+stream_audio = disabled

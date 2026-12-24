@@ -1,0 +1,169 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+usage() {
+  cat <<'EOF'
+Uso: pantalla-tablet [RESOLUCION] [CLAVE_VNC]
+
+Crea una pantalla virtual extendida en KDE Plasma (Wayland) mediante
+krfb-virtualmonitor e inicia Sunshine para conectarse desde Moonlight.
+
+Argumentos opcionales:
+  RESOLUCION      Resolución de la pantalla virtual (por defecto: 1920x1080)
+  CLAVE_VNC       Contraseña para el servidor VNC interno de krfb-virtualmonitor
+                  (si se omite, se genera una contraseña aleatoria temporal)
+
+Variables de entorno opcionales:
+  MONITOR_NAME    Nombre base del monitor virtual (por defecto: Tablet -> Virtual-Tablet)
+  MONITOR_RES     Resolución por defecto si no se pasa argumento (por defecto: 1920x1080)
+  MONITOR_SCALE   Escala enviada a krfb-virtualmonitor (por defecto: 1; mantén 1 para
+                  evitar fallos de KWin + XDG Portal con Sunshine)
+  VNC_PORT        Puerto interno de krfb-virtualmonitor (por defecto: 5900)
+  VNC_PASS        Contraseña VNC por defecto si no se pasa el segundo argumento
+  STARTUP_DELAY   Segundos de espera antes de iniciar Sunshine (por defecto: 1.5)
+
+Ejemplos:
+  pantalla-tablet
+  pantalla-tablet 1920x1080
+  pantalla-tablet 1280x720
+EOF
+}
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+  usage
+  exit 0
+fi
+
+MONITOR_NAME="${MONITOR_NAME:-Tablet}"
+VIRTUAL_OUTPUT="Virtual-${MONITOR_NAME}"
+RES="${1:-${MONITOR_RES:-1920x1080}}"
+PASS="${2:-${VNC_PASS:-}}"
+SCALE="${MONITOR_SCALE:-1}"
+VNC_PORT="${VNC_PORT:-5900}"
+STARTUP_DELAY="${STARTUP_DELAY:-1.5}"
+
+# Verifica dependencias requeridas
+missing=()
+command -v krfb-virtualmonitor >/dev/null 2>&1 || missing+=("krfb-virtualmonitor (paquete krfb)")
+command -v sunshine >/dev/null 2>&1 || missing+=("sunshine")
+
+if (( ${#missing[@]} > 0 )); then
+  echo "Error: faltan dependencias necesarias:" >&2
+  for dep in "${missing[@]}"; do
+    echo "  - $dep" >&2
+  done
+  exit 1
+fi
+
+# Aviso si el entorno no parece ser KDE Plasma sobre Wayland
+if [[ "${XDG_SESSION_TYPE:-}" != "wayland" || "${XDG_CURRENT_DESKTOP:-}" != *KDE* ]]; then
+  echo "Aviso: este script está diseñado para KDE Plasma en Wayland." >&2
+  echo "       Sesión detectada: XDG_SESSION_TYPE=${XDG_SESSION_TYPE:-desconocido}, XDG_CURRENT_DESKTOP=${XDG_CURRENT_DESKTOP:-desconocido}" >&2
+fi
+
+# Verifica que sunshine.conf apunte al monitor virtual correcto
+SUNSHINE_CONF="${XDG_CONFIG_HOME:-${HOME}/.config}/sunshine/sunshine.conf"
+if [[ -f "$SUNSHINE_CONF" ]]; then
+  CONF_OUTPUT="$(awk -F'=' '/^[[:space:]]*output_name[[:space:]]*=/ {
+    val=$2; gsub(/^[[:space:]]+|[[:space:]]+$/, "", val); print val; exit
+  }' "$SUNSHINE_CONF")"
+  if [[ -z "$CONF_OUTPUT" ]]; then
+    echo "Aviso: ${SUNSHINE_CONF} no define 'output_name'." >&2
+    echo "       Agrega 'output_name = ${VIRTUAL_OUTPUT}' para evitar capturar tu pantalla principal." >&2
+  elif [[ "$CONF_OUTPUT" != "$VIRTUAL_OUTPUT" ]]; then
+    echo "Aviso: ${SUNSHINE_CONF} tiene 'output_name = ${CONF_OUTPUT}'," >&2
+    echo "       pero este script creará '${VIRTUAL_OUTPUT}' (Sunshine podría duplicar tu pantalla principal)." >&2
+    echo "       Cambia 'output_name = ${VIRTUAL_OUTPUT}' en ${SUNSHINE_CONF}" >&2
+    echo "       o ejecuta: MONITOR_NAME=${CONF_OUTPUT#Virtual-} pantalla-tablet" >&2
+  fi
+else
+  echo "Aviso: no se encontró ${SUNSHINE_CONF}." >&2
+  echo "       Configura 'capture = portal' y 'output_name = ${VIRTUAL_OUTPUT}' en Sunshine." >&2
+fi
+
+# Genera una contraseña aleatoria efímera para VNC si no se indicó una
+if [[ -z "$PASS" ]]; then
+  if command -v openssl >/dev/null 2>&1; then
+    PASS="$(openssl rand -hex 8)"
+  else
+    PASS="$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 16 || true)"
+  fi
+fi
+
+VFB_PID=""
+SUNSHINE_PID=""
+
+stop_existing() {
+  # Detiene el servicio systemd de usuario si estuviera activo
+  if command -v systemctl >/dev/null 2>&1; then
+    systemctl --user stop sunshine.service app-dev.lizardbyte.app.Sunshine.service 2>/dev/null || true
+  fi
+
+  pkill -x sunshine 2>/dev/null || true
+  pkill -f krfb-virtualmonitor 2>/dev/null || true
+
+  # Espera hasta 2s a que sunshine cierre limpiamente; si quedó colgado ignorando SIGTERM, usa SIGKILL
+  for _ in {1..10}; do
+    pgrep -x sunshine >/dev/null 2>&1 || break
+    sleep 0.2
+  done
+  if pgrep -x sunshine >/dev/null 2>&1; then
+    pkill -9 -x sunshine 2>/dev/null || true
+    sleep 0.3
+  fi
+}
+
+cleanup() {
+  trap - INT TERM EXIT
+  echo ""
+  echo "Cerrando pantalla virtual (${VIRTUAL_OUTPUT}) y Sunshine..."
+  [[ -n "$SUNSHINE_PID" ]] && kill "$SUNSHINE_PID" 2>/dev/null || true
+  [[ -n "$VFB_PID" ]] && kill "$VFB_PID" 2>/dev/null || true
+  for _ in {1..10}; do
+    [[ -z "$SUNSHINE_PID" ]] || ! kill -0 "$SUNSHINE_PID" 2>/dev/null && break
+    sleep 0.2
+  done
+  [[ -n "$SUNSHINE_PID" ]] && kill -9 "$SUNSHINE_PID" 2>/dev/null || true
+  wait 2>/dev/null || true
+}
+trap cleanup INT TERM EXIT
+
+# Evita instancias duplicadas o procesos colgados que ocupen los puertos UDP 47998-48000
+stop_existing
+
+# 1. Crear monitor virtual primero
+krfb-virtualmonitor \
+  --name "$MONITOR_NAME" \
+  --resolution "$RES" \
+  --scale "$SCALE" \
+  --port "$VNC_PORT" \
+  --password "$PASS" &
+VFB_PID=$!
+sleep "$STARTUP_DELAY"
+
+if ! kill -0 "$VFB_PID" 2>/dev/null; then
+  echo "Error: krfb-virtualmonitor terminó inesperadamente. Verifica que estás en KDE Plasma Wayland." >&2
+  exit 1
+fi
+
+# 2. Iniciar Sunshine
+sunshine &
+SUNSHINE_PID=$!
+
+# Detectar IP local
+IP=""
+if command -v hostname >/dev/null 2>&1; then
+  IP="$(hostname -I 2>/dev/null | awk '{print $1}' || true)"
+fi
+if [[ -z "$IP" ]] && command -v ip >/dev/null 2>&1; then
+  IP="$(ip route get 1.1.1.1 2>/dev/null | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
+fi
+IP="${IP:-<IP-de-tu-PC>}"
+
+echo "========================================="
+echo " Pantalla virtual activa: ${VIRTUAL_OUTPUT} (${RES}, escala ${SCALE})"
+echo " Conecta Moonlight a: ${IP}"
+echo " Presiona Ctrl+C (o cierra esta ventana) para apagar todo."
+echo "========================================="
+
+wait "$SUNSHINE_PID"
