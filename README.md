@@ -16,7 +16,9 @@ Automatización para usar una tablet (Android o iPadOS) como **segunda pantalla 
   3. Recibe el escritorio extendido en pantalla completa
 ```
 
-Cuando cierras la ventana de terminal o presionas `Ctrl+C`, el script detiene automáticamente tanto **Sunshine** como el **monitor virtual**, devolviendo el escritorio a su configuración normal.
+Cuando cierras la ventana de terminal o presionas `Ctrl+C`, el script detiene automáticamente tanto **Sunshine** como el **monitor virtual**, devolviendo el escritorio a su configuración normal. Además, antes de arrancar:
+* Detiene servicios o procesos previos/colgados de Sunshine (evitando conflictos en los puertos UDP `47998-48000`).
+* Valida dependencias y verifica que `output_name` en `~/.config/sunshine/sunshine.conf` coincida con `Virtual-Tablet`.
 
 ---
 
@@ -67,7 +69,7 @@ Para **Sunshine**, descarga el paquete `.deb` oficial desde [LizardByte/Sunshine
 Clona el proyecto y ejecuta el instalador:
 
 ```bash
-git clone git@github.com:jhoandavidpll/remote_screen_pc_tablet.git
+git clone https://github.com/jhoandavidpll/remote_screen_pc_tablet.git
 cd remote_screen_pc_tablet
 
 # Instalación básica (script en ~/.local/bin + lanzador en el menú de aplicaciones)
@@ -111,6 +113,11 @@ stream_audio = disabled
 
 También puedes editar estos valores y crear tu usuario/contraseña de administrador abriendo la interfaz web de Sunshine mientras esté activo:
 **`https://localhost:47990`**
+
+> **Recomendación (servicio systemd):** Si solo vas a iniciar Sunshine con `pantalla-tablet`, desactiva su servicio de inicio automático para evitar instancias duplicadas en segundo plano:
+> ```bash
+> systemctl --user disable --now app-dev.lizardbyte.app.Sunshine.service sunshine.service 2>/dev/null || true
+> ```
 
 ---
 
@@ -188,12 +195,16 @@ La primera vez que actives `Virtual-Tablet`, abre **Preferencias del sistema →
 ## Solución de problemas
 
 * **Error `TCP 48010, UDP 48000, UDP 48010` en Moonlight o `Violación de segmento (sunshine)`:**
-  1. **Mantén la escala de `Virtual-Tablet` en 100% (`scale = 1`)** y usa una resolución estándar que coincida con la de Moonlight (ej. `1920x1080` en ambos). El escalado fraccional (ej. `125%`) sobre `krfb-virtualmonitor` dispara un bug en KWin + Portal que encoge la resolución en bucle, y resoluciones no estándar con `vaapi` + DMA-BUF pueden provocar un *segfault* en Sunshine al iniciar la sesión.
-  2. Si el problema apareció tras cambiar el nombre o resolución del monitor virtual, limpia el token guardado del portal y vuelve a iniciar:
+  1. **Procesos colgados de Sunshine reteniendo los puertos UDP `47998-48000`:** si una instancia previa ignoró `SIGTERM` y sigue ocupando UDP `47999`, la nueva instancia crashea al iniciar ENet (`stream::start_broadcast`). El script ya aplica `SIGKILL` automáticamente si Sunshine no cierra en 2 s, pero puedes verificarlo y limpiarlo manualmente con:
+     ```bash
+     ss -tulnp | grep -E '47998|47999|48000'; pkill -9 -x sunshine
+     ```
+  2. **Mantén la escala de `Virtual-Tablet` en 100% (`scale = 1`)** y usa una resolución estándar que coincida con la de Moonlight (ej. `1920x1080` en ambos). El escalado fraccional (ej. `125%`) sobre `krfb-virtualmonitor` dispara un bug en KWin + Portal que encoge la resolución en bucle.
+  3. Si el problema apareció tras cambiar el nombre o resolución del monitor virtual, limpia el token guardado del portal y vuelve a iniciar:
      ```bash
      rm -f ~/.config/sunshine/portal_token
      ```
-  3. Si Sunshine no crashea pero Moonlight sigue indicando puertos bloqueados, verifica las reglas de firewall de la sección 4 (`48010/tcp`, `47998-48000/udp`, `48010/udp`).
+  4. Si Sunshine no crashea pero Moonlight sigue indicando puertos bloqueados, verifica las reglas de firewall de la sección 4 (`48010/tcp`, `47998-48000/udp`, `48010/udp`).
 * **Se muestra la pantalla principal (parece duplicada) en vez de la extendida:**
   1. Verifica que `~/.config/sunshine/sunshine.conf` tenga exactamente `output_name = Virtual-Tablet` (el propio script te mostrará un aviso en consola si detecta un nombre distinto, como `Virtual-XiaomiPad`).
   2. Si ya actualizaste `output_name` y en KDE Wayland sigue capturando el monitor principal por un permiso guardado del portal, elimina el token en caché (`rm -f ~/.config/sunshine/portal_token`) y reinicia el script; al reconectar Moonlight elige **`Virtual-Tablet`**.
